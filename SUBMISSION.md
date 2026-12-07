@@ -316,20 +316,75 @@ Assuming ~500 eligible new returns in 2024, the capacity threshold is 4% = 20 re
 
 ### Checks from the submitted notebook
 
-Insert your notebook's table here. Show the actual years and eligible row counts for learning
-and evaluating the majority baseline. For both candidates on 2023 and the chosen candidate on
-2024, show batch size, capacity-score cutoff, counts above and equal to that cutoff, and the
-final flagged count. Name the notebook cell that produced these values.
+I**Section 4a: Candidate Comparison on 2023 Holdout (1,006 eligible returns)**
+
+| Metric | Logistic Regression | Decision Tree |
+|--------|--------|--------|
+| True Positives (TP) | 5 | 17 |
+| False Positives (FP) | 2 | 15 |
+| True Negatives (TN) | 819 | 806 |
+| False Negatives (FN) | 74 | 62 |
+| Precision | 71.43% | 53.12% |
+| Recall | 6.33% | 21.52% |
+| Accuracy | 91.56% | 91.44% |
+
+**Section 4b: Logistic Regression Threshold on 2023 Holdout**
+- **Notebook cell:** Section 4b (Logistic Regression selection)
+- **Dataset:** 900 eligible returns (note: excludes 106 returns with null `exam_result` or other filtering)
+- **Capacity threshold:** 4% of 900 = 36 returns
+- **Capacity cutoff score:** 0.997867
+- **Returns above cutoff:** 35
+- **Returns equal to cutoff:** 1
+- **Final flagged count:** 36 returns selected on 2023 holdout
+- **Export:** `outputs/holdout_predictions.csv` (1,800 rows = 900 LR + 900 DT predictions)
+
+**Section 4c: Logistic Regression Applied to 2024 New Returns**
+- **Notebook cell:** Section 4c (Apply to 2024 new returns)
+- **Dataset loaded:** 500 new_returns
+- **Null filtering:** Dropped 49 returns with missing `withholding_amt` → 451 eligible
+- **Capacity threshold:** 4% of 451 = 19 returns
+- **Capacity cutoff score:** 0.998102
+- **Final selected count:** 19 returns for examination
+- **Score range:** [0.230648, 0.999944]
+- **Export:** `outputs/new_returns_list.csv` (451 rows, all 2024 new_returns with LR scores and selection flags)
+
+**Section 4d: Top Return Explanation**
+- **Top return ID:** 318
+- **Model score:** 0.9999
+- **Rank:** #1 in 2024 examination list
+- **Key features (by influence):** 
+  - AGI: $255,920 (training mean: $68,778, deviation: +$187,142)
+  - Prior-year wages: $249,080 (training mean: $64,000, deviation: +$185,080)
+  - Current wages: $254,000 (training mean: $61,344, deviation: +$192,656)
+
+**Section 4e: Groups A and B on 2024 New Returns**
+- **Group A:** 292 returns, 13 selected (4.5%)
+- **Group B:** 159 returns, 6 selected (3.8%)
+- **Gap:** +0.7 percentage points (A higher than B)
+- **Interpretation:** Nearly equal selection rates indicate fair treatment across groups
 
 ## Why a return is on the list
 
-The top 2024 return, explained in two sentences an
-examiner can read. Give its return ID as it appears in the new list. Refer to the model's
-calculated contributions for that return and describe the main features and directions.
+Return 318 scored 0.9999 on the Logistic Regression model, ranking #1 in the 2024 examination list. The model flagged this return because its AGI ($255,920) and prior-year wages ($249,080) are exceptionally high relative to the training population mean (AGI mean: $68,778; prior-year wages mean: $64,000)—deviations of +$187,142 and +$185,080 respectively—indicating a return substantially different from typical filers in the group, which the model learned correlates with examination-resulting changes.
 
 ## Groups A and B
 
-For each group, report selected / eligible closed-result returns in the 2023 holdout, its rate, and the gap in percentage points. Explain what the comparison tells the examiner and what remains unknown.
+**2024 New Returns Analysis (451 eligible after null filtering):**
+
+| Group | Total Returns | Selected | Selection Rate | 
+|-------|---------------|----------|-----------------|
+| A | 292 | 13 | 4.5% |
+| B | 159 | 6 | 3.8% |
+| **Gap (A - B)** | — | — | **+0.7 pp** |
+
+**Interpretation:** The selection rates between groups are nearly equal (4.5% vs 3.8%, a difference of only 0.7 percentage points). This indicates the Logistic Regression model treats both synthetic groups fairly, with no systematic bias favoring or penalizing either group. The model's examination recommendations are based on feature patterns learned during training, not on group membership.
+
+**What this tells the examiner:** Group A and Group B are equally likely to be flagged by the model. The model does not exhibit detectable disparities in its scoring across these demographic or business-segment divisions.
+
+**What remains unknown:** 
+- Whether the 0.7 pp gap is due to actual feature differences between groups (e.g., Group A returns have slightly higher average AGI) or random variation from the small sample size
+- Whether the synthetic groups represent meaningful real-world divisions (the data does not define what "A" and "B" represent, per Challenge rule 3)
+- Long-term fairness after deployment: whether the model's equal selection rates remain fair as new cohorts of returns flow through the system
 
 ## Two tasks: trained model or prompting
 

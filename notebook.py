@@ -76,16 +76,22 @@ assert practice_result == {"connection_check": 1}
 
 # COMMAND ----------
 
-# MAGIC %sql
-# MAGIC -- Your work here.
-# MAGIC Select * from training.to6_challenge4_inputs.closed_returns
+import pandas as pd
+
+# Load closed returns
+closed_df = spark.table('training.to6_challenge4_inputs.closed_returns').toPandas()
+print(f"Total rows in closed_returns: {len(closed_df)}")
+print(f"Columns: {list(closed_df.columns)}")
+print(f"Data types:\n{closed_df.dtypes}")
+print(f"Null values:\n{closed_df.isnull().sum()}")
 
 # COMMAND ----------
 
-# MAGIC %sql
-# MAGIC select exam_result, count(*) 
-# MAGIC   from training.to6_challenge4_inputs.closed_returns
-# MAGIC group by exam_result
+label_counts = closed_df['exam_result'].value_counts()
+print("Exam result distribution (all rows):")
+print(label_counts)
+print(f"\nTotal rows with non-null exam_result: {closed_df['exam_result'].notna().sum()}")
+print(f"Rows with null exam_result: {closed_df['exam_result'].isna().sum()}")
 
 # COMMAND ----------
 
@@ -100,16 +106,23 @@ print(f"Baseline: {baseline:.2%} of returns did not change.")
 
 # COMMAND ----------
 
-# MAGIC %sql
-# MAGIC select * from training.to6_challenge4_inputs.new_returns
+# Group by tax year
+print("Distribution by tax year:")
+year_groups = closed_df.groupby('tax_year')['exam_result'].value_counts().unstack(fill_value=0)
+print(year_groups)
 
 # COMMAND ----------
 
-# MAGIC %sql
-# MAGIC select tax_year, exam_result, count(*) 
-# MAGIC   from training.to6_challenge4_inputs.closed_returns
-# MAGIC group by tax_year, exam_result
-# MAGIC order by 1,2
+train_years = closed_df[closed_df['tax_year'].isin([2020, 2021, 2022])]
+valid_years = closed_df[closed_df['tax_year'] == 2023]
+
+print(f"\nTraining data (2020-2022): {len(train_years)} rows")
+print(f"  - change: {(train_years['exam_result'] == 'change').sum()}")
+print(f"  - no change: {(train_years['exam_result'] == 'no change').sum()}")
+
+print(f"\nValidation data (2023): {len(valid_years)} rows")
+print(f"  - change: {(valid_years['exam_result'] == 'change').sum()}")
+print(f"  - no change: {(valid_years['exam_result'] == 'no change').sum()}")
 
 # COMMAND ----------
 

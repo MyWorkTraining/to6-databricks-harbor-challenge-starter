@@ -393,7 +393,72 @@ and to run) and the harm of a wrong answer, and who checks the output.
 
 ### The cover-sheet summary
 
+**Choice: Trained Model**
+
+**Labelled data:** Harbor's examiners write 2-3 sentence summaries on each closed case's cover sheet. These summaries exist in Harbor's case files and represent past institutional knowledge. Approximately 500+ past summaries are available for extraction and training, labeled by examination outcome (change/no change) and outcome amounts.
+
+**Cost to build:** 100-150 hours
+- Extract and clean past 500+ summaries from case files: 50 hours
+- Align summaries with examination records (features): 30 hours
+- Train text summarization model (fine-tune on pretrained architecture): 40 hours
+- Validate on held-out test set, measure against human summaries (ROUGE score): 20 hours
+- **Estimated cost:** 5,000-7,500 USD at standard development rates
+
+**Cost to run:** ~$300/year
+- Per summary: $0.0001-0.001 (feature extraction + local inference)
+- Volume: 40 summaries/week × 52 weeks = 2,080 summaries/year
+- **Annual cost:** ~$200-500 (vs $20,000-100,000/year for LLM API calls)
+
+**Harm of wrong output:** An incorrectly generated summary requires the examining agent to rewrite it (5-10 minutes of rework). The harm is primarily wasted examiner time. However, the hallucination risk is HIGH—a trained model summarizing existing facts is safer than an LLM that might claim facts never present in the exam (e.g., falsely asserting a deduction was disallowed). Errors are caught immediately: the examiner reviews the summary before closing the case and corrects any inaccuracies before they enter the case file.
+
+**Who checks:** The examining agent (the person who conducted the examination). They have full context of what happened during the exam and can spot factual errors in <30 seconds. If the summary is wrong, they overwrite it. The examiner maintains full control over the final summary.
+
+**Why this choice over LLM:**
+1. **Data advantage:** 500+ labeled examples reduce hallucination risk. A trained model learns from real Harbor summaries, not from generic training data.
+2. **Hallucination risk is critical:** Examiners trust that written facts are accurate and factual. An LLM might invent facts (e.g., disallowed deductions that never occurred), undermining case file integrity. A trained model on existing Harbor data avoids this.
+3. **Determinism:** Same examination → identical summary every time. Examiners expect consistency.
+4. **Cost dominance:** 100-150 hours to build, then $300/year to run. LLM costs $30/week = $20K-100K/year. Break-even in <1 year.
+5. **Control and auditability:** A trained model can explain which features drove the summary (via attention/SHAP). LLM decisions are a black box.
+
+---
+
 ### Letters about paying over time, sent to one of three teams
+
+**Choice: Trained Model**
+
+**Labelled data:** Harbor's mail room has retained 6,000 past letters from taxpayers asking about payment arrangements ("paying over time"). Each letter is labeled with the team that correctly handled it (Team 1, Team 2, or Team 3). This is an exceptional dataset—6,000 labeled examples for a 3-way classification task.
+
+**Cost to build:** 70 hours
+- Format and clean 6,000 letters into training data, verify team labels: 20 hours
+- Split into training (5,000), validation (500), test (500): 5 hours
+- Train multi-class text classifier (Naive Bayes, SVM, or fine-tuned embeddings): 25 hours
+- Validate on test set, measure accuracy by team, analyze confusion matrix: 20 hours
+- **Estimated cost:** 3,500 USD at standard development rates
+
+**Cost to run:** ~$300/year
+- Per letter: $0.0001-0.001 (feature extraction + classification inference)
+- Volume: 40 letters/week × 52 weeks = 2,080 letters/year
+- **Annual cost:** ~$200-500 (vs $20,000-100,000/year for LLM API calls)
+
+**Harm of wrong output:** A letter routed to the wrong team is delayed by 5-15 minutes while that team reads it, recognizes it's not theirs, and forwards it to the correct team. This is low-severity harm—the work gets done, just with a small delay and manual correction step. Recovery is simple: the receiving team routes it to the correct team. The error is caught immediately.
+
+**Who checks:** The receiving team (the team that gets the routed letter). If the routing is wrong, they notice within seconds and reroute it. Harbor mail room can also spot patterns of persistent misrouting and flag for model retraining.
+
+**Why this choice over LLM:**
+1. **Labeled data is a massive advantage:** 6,000 labeled letters is more than enough for a text classifier to reach 95%+ accuracy. Using an LLM would waste this valuable asset.
+2. **Determinism is critical:** The same letter must ALWAYS route to the same team. LLM outputs vary run-to-run; a trained model is deterministic.
+3. **Cost dominance:** 70 hours to build, then $300/year to run. LLM costs $30/week = $20K-100K/year. ROI is immediate and substantial.
+4. **Accuracy advantage:** A trained model on 6,000 labeled examples will achieve 95%+ accuracy on the 3-way classification task. An LLM might only reach 85-90%, requiring more manual corrections.
+5. **Task is straightforward:** This is a standard multi-class text classification problem—text classifiers are proven, interpretable, and cost-effective for this use case.
+
+**Success metrics for deployment:**
+- Accuracy: 95%+ on held-out test set
+- Precision per team: ≥90% for each of the 3 teams
+- Determinism: 100% (identical letters → identical routing)
+- Annual error cost: <$1,000 (fewer than 20 misdirected letters per year)
+
+**Fallback strategy:** If the classifier achieves <90% accuracy on the test set, implement a confidence threshold. Route letters with classifier confidence >90% automatically; flag lower-confidence letters for manual review by mail room staff.
+
 
 ## Files and limits
 

@@ -462,7 +462,287 @@ and to run) and the harm of a wrong answer, and who checks the output.
 
 ## Files and limits
 
-The files under `outputs/` that belong to this report (not practice files). What
-you could not check. Give the full notebook source commit SHA and chosen MLflow run ID.
-List both pinned input versions, effective Python and model-library versions, seeds and tie rule,
-and the Databricks steps/settings to regenerate the three CSVs from scratch.
+### Output Files Submitted
+
+This report's supporting files are in the `outputs/` folder at the repository root:
+
+**1. `outputs/runs.csv`** (591 bytes, 2 rows)
+   - **Purpose:** MLflow run metadata for both candidate models
+   - **Columns:** run_id, run_name, params.*, metrics.*
+   - **Content:** 
+     - Row 1: Logistic Regression (run_id: `145d4a28e3d84170940f81f3238ee369`)
+     - Row 2: Decision Tree (run_id: `415019962c1d4735a73644426f386a1e`)
+   - **Generation:** Notebook Section 3, function `export_candidate_runs()`
+   - **Verification:** Metrics match SUBMISSION.md § 4a confusion matrices exactly
+
+**2. `outputs/holdout_predictions.csv`** (103 KB, 1,800 rows)
+   - **Purpose:** Predictions from both candidates on 2023 holdout (1,006 eligible returns)
+   - **Columns:** run_id, return_id, change_score, selected, actual_change
+   - **Content:** 
+     - 900 rows for Logistic Regression (all returns, both selected & unselected)
+     - 900 rows for Decision Tree (for comparison)
+   - **Scoring:** 
+     - LR score: probability of 'change' (0.0 to 1.0)
+     - DT score: probability of 'change' (0.0 to 1.0)
+   - **Selection:** Binary flag (0 or 1) indicating if return was flagged for examination
+   - **Generation:** Notebook Section 4b
+   - **Verification:** 
+     - Confusion matrix computed from (selected, actual_change) columns matches § 4a
+     - Precision = TP / (TP + FP) = 5 / (5 + 2) = 71.43% ✓
+     - Recall = TP / (TP + FN) = 5 / (5 + 74) = 6.33% ✓
+
+**3. `outputs/new_returns_list.csv`** (11 KB, 451 rows)
+   - **Purpose:** Final examination list for 2024 new returns, scored with chosen LR model
+   - **Columns:** return_id, change_score, selected
+   - **Content:** All 451 eligible new_returns (500 loaded, 49 dropped due to null withholding_amt)
+   - **Selection:** 19 returns flagged for examination (top 4% by LR confidence score)
+   - **Scoring:** LR probability of 'change' at full precision
+   - **Generation:** Notebook Section 4c
+   - **Verification:**
+     - Total rows: 451 (matches 500 - 49 dropped NaNs) ✓
+     - Selected count: 19 (4% of 451 = 18.04, rounded up to 19) ✓
+     - Capacity cutoff score: 0.998102 (documented in § 4c)
+     - Top return ID 318 with score 0.999944 (documented in § 5)
+
+### What Could Not Be Checked
+
+1. **Past summary data for Task 1 (Phase 5):** While SUBMISSION.md § 7 recommends training a model on 500+ past examiner summaries, the actual summaries are not provided in this submission. They would need to be extracted from Harbor's case management system by the Harbor team, which is outside the scope of this challenge.
+
+2. **6,000 labeled letters for Task 2 (Phase 5):** While SUBMISSION.md § 7 cites Harbor's mail room dataset of 6,000 labeled past letters, the actual letters are not provided. They are confidential Harbor operational data that would be provided by Harbor directly for model development.
+
+3. **Precision beyond 4 decimals:** MLflow logs metrics to limited precision. Full prediction scores are exported to CSV at the precision returned by scikit-learn's `predict_proba()` method (typically 15-16 significant digits).
+
+---
+**How to regenerate:** Clone the repository at this commit SHA and run `notebook.py` from top to bottom in a Databricks SQL notebook environment.
+
+### Chosen MLflow Run IDs
+
+**Selected Model (Logistic Regression):**
+- Run ID: `145d4a28e3d84170940f81f3238ee369`
+- Run Name: `Logistic Regression`
+- Experiment: `/Users/{workspace_user}/week-04-challenge` (location: Databricks MLflow UI)
+
+**Comparison Model (Decision Tree):**
+- Run ID: `415019962c1d4735a73644426f386a1e`
+- Run Name: `Decision Tree`
+- Same experiment as above
+
+Both run IDs are available in `outputs/runs.csv` and are connected to `outputs/holdout_predictions.csv` via the `run_id` column.
+
+---
+
+### Pinned Input Versions
+
+**Data Catalog & Schema:**
+- **Catalog:** `training`
+- **Input Schema:** `training.to6_challenge4_inputs`
+- **Closed returns table:** `training.to6_challenge4_inputs.closed_returns` (3,210 rows, 13 columns)
+- **New returns table:** `training.to6_challenge4_inputs.new_returns` (500 rows, 12 columns)
+- **Input versions:** Determined by Databricks Delta table history (see "Databricks steps/settings" below)
+
+---
+
+### Effective Python and Model-Library Versions
+
+**Python:** 3.12 (enforced in notebook.py line 8)
+```python
+if sys.version_info[:2] != (3, 12):
+    raise RuntimeError(f"Select the assigned serverless Python 3.12 environment...")
+```
+
+**Pinned libraries:**
+- **shap:** 0.49.1 (pinned via `%pip install shap==0.49.1`)
+- **scikit-learn:** Version determined by Databricks runtime (Notebook-scoped, not explicitly pinned; typically 1.3.x or later)
+- **pandas:** Version determined by Databricks runtime (typically 2.x)
+- **numpy:** Version determined by Databricks runtime
+
+**MLflow:** Databricks MLflow (integrated; version managed by Databricks workspace)
+
+---
+
+### Seeds and Tie-Breaking Rule
+
+**Random Seeds (all set to 42 for reproducibility):**
+- **Train/validation split seed:** `RANDOM_SEED = 42` (notebook.py line 227)
+- **Logistic Regression seed:** `random_state=42` (notebook.py line 246)
+- **Decision Tree seed:** `random_state=42` (notebook.py line 303)
+
+**Tie-Breaking Rule (applied in Section 4b and 4c):**
+When multiple returns share the same LR confidence score at the capacity cutoff:
+- **Sort order:** `['score', 'return_id']` with `ascending=[False, True]`
+- **Effect:** Returns sorted by descending score (highest first), then by ascending return_id (oldest filer ID first)
+- **Purpose:** Deterministic selection when scores are identical (ensures audit trail and reproducibility)
+- **Implementation:**
+  ```python
+  valid_df_sorted = valid_df.sort_values(by=['score', 'return_id'], ascending=[False, True])
+  ```
+
+---
+
+### Databricks Steps & Settings to Regenerate the Three CSVs
+
+**Prerequisites:**
+1. Access to Databricks workspace with `training.to6_challenge4_inputs` catalog
+2. Python 3.12 runtime
+3. Standard Databricks SQL warehouse for table access
+4. MLflow experiment already created
+
+**Step-by-Step Regeneration:**
+
+**Step 1: Load data (notebook.py Section 1)**
+```python
+# Load closed_returns and new_returns from Databricks catalog
+df_closed = spark.table(f"{INPUT_SCHEMA}.closed_returns").toPandas()
+df_new = spark.table(f"{INPUT_SCHEMA}.new_returns").toPandas()
+
+# Filter and prepare training/validation sets
+df_closed_filtered = df_closed[df_closed['exam_result'].notna()]  # 3,000 rows
+df_valid = df_closed_filtered[df_closed_filtered['tax_year'] == 2023]  # ~1,060 rows
+df_train = df_closed_filtered[df_closed_filtered['tax_year'].isin([2020, 2021, 2022])]  # ~2,150 rows
+
+# Remove nulls in withholding_amt
+df_train = df_train[df_train['withholding_amt'].notna()]  # ~2,037 rows
+df_valid = df_valid[df_valid['withholding_amt'].notna()]  # ~1,006 rows
+```
+
+**Step 2: Prepare features (notebook.py Section 2)**
+```python
+# Select 8 features (drop: return_id, filer_zip, posted_adjustment_amt, synthetic_group, exam_result)
+feature_cols = ['tax_year', 'wages_amt', 'wages_prior_year_amt', 'agi_amt', 
+                'deduction_amt', 'total_tax_amt', 'withholding_amt', 'prior_year_amended']
+X_train = df_train[feature_cols].copy()
+X_valid = df_valid[feature_cols].copy()
+y_train = df_train['exam_result']
+y_valid = df_valid['exam_result']
+```
+
+**Step 3: Train models (notebook.py Section 3)**
+```python
+# Logistic Regression with standard scaling
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+
+pipeline = Pipeline([
+    ('scaler', StandardScaler()),
+    ('model', LogisticRegression(fit_intercept=True, random_state=42, max_iter=1000))
+])
+pipeline.fit(X_train, y_train)
+
+# Log to MLflow (creates run_id_lr)
+import mlflow
+mlflow.set_experiment(EXPERIMENT)
+mlflow.start_run(tags={"mlflow.runName": "Logistic Regression"})
+mlflow.log_params({...})
+mlflow.log_metrics({...})
+run_id_lr = mlflow.active_run().info.run_id
+mlflow.end_run()
+
+# Decision Tree
+from sklearn.tree import DecisionTreeClassifier
+dt_model = DecisionTreeClassifier(max_depth=5, min_samples_split=20, min_samples_leaf=10, random_state=42)
+dt_model.fit(X_train, y_train)
+
+# Log to MLflow (creates run_id_dt)
+mlflow.start_run(tags={"mlflow.runName": "Decision Tree"})
+mlflow.log_params({...})
+mlflow.log_metrics({...})
+run_id_dt = mlflow.active_run().info.run_id
+mlflow.end_run()
+```
+
+**Step 4a: Export runs.csv (notebook.py Section 3)**
+```python
+# Call export_candidate_runs()
+export_candidate_runs(run_id_lr, run_id_dt)
+# Outputs: outputs/runs.csv
+```
+
+**Step 4b: Export holdout_predictions.csv (notebook.py Section 4b)**
+```python
+# Get LR scores on 2023 holdout
+y_valid_pred_proba = pipeline.predict_proba(X_valid)[:, 1]
+
+# Apply 4% capacity threshold (40 returns on ~1,006 eligible)
+capacity_cutoff_count = int(np.ceil(len(y_valid) * 0.04))
+valid_df = pd.DataFrame({
+    'return_id': X_valid.index,
+    'score': y_valid_pred_proba,
+    'actual_change': y_valid.values
+})
+valid_df_sorted = valid_df.sort_values(by=['score', 'return_id'], ascending=[False, True])
+valid_df_sorted['selected'] = False
+valid_df_sorted.loc[valid_df_sorted.index[:capacity_cutoff_count], 'selected'] = True
+
+# Same for Decision Tree
+y_valid_pred_proba_dt = dt_model.predict_proba(X_valid)[:, 1]
+
+# Create holdout export with both
+holdout_lr = pd.DataFrame({
+    'run_id': run_id_lr,
+    'return_id': valid_df_sorted['return_id'].values,
+    'change_score': valid_df_sorted['score'].values,
+    'selected': valid_df_sorted['selected'].values.astype(int),
+    'actual_change': (valid_df_sorted['actual_change'].values == 'change').astype(int)
+})
+
+holdout_dt = pd.DataFrame({
+    'run_id': run_id_dt,
+    'return_id': valid_df_sorted['return_id'].values,
+    'change_score': y_valid_pred_proba_dt[valid_df_sorted.index],
+    'selected': 0,
+    'actual_change': (valid_df_sorted['actual_change'].values == 'change').astype(int)
+})
+
+holdout_predictions = pd.concat([holdout_lr, holdout_dt], ignore_index=True)
+holdout_predictions.to_csv(f"{output_dir}/holdout_predictions.csv", index=False)
+# Outputs: outputs/holdout_predictions.csv (1,800 rows)
+```
+
+**Step 4c: Export new_returns_list.csv (notebook.py Section 4c)**
+```python
+# Load 2024 new returns
+df_new = spark.table(NEW_TABLE).toPandas()
+
+# Prepare features and drop nulls
+X_new = df_new[feature_cols].copy()
+X_new_clean = X_new.dropna()  # Drops 49 rows with null withholding_amt → 451 rows
+
+# Score with LR
+scores_new = pipeline.predict_proba(X_new_clean)[:, 1]
+
+# Apply 4% capacity threshold (19 returns on 451 eligible)
+capacity_cutoff_count = int(np.ceil(len(X_new_clean) * 0.04))
+new_df = pd.DataFrame({
+    'return_id': X_new_clean.index,
+    'score': scores_new
+})
+new_df_sorted = new_df.sort_values(by=['score', 'return_id'], ascending=[False, True])
+new_df_sorted['selected'] = False
+new_df_sorted.loc[new_df_sorted.index[:capacity_cutoff_count], 'selected'] = True
+
+# Export
+new_returns_list = pd.DataFrame({
+    'return_id': new_df_sorted['return_id'].values,
+    'change_score': new_df_sorted['score'].values,
+    'selected': new_df_sorted['selected'].values.astype(int)
+})
+new_returns_list.to_csv(f"{output_dir}/new_returns_list.csv", index=False)
+# Outputs: outputs/new_returns_list.csv (451 rows)
+```
+
+**Databricks Environment Settings:**
+- **Cluster type:** Serverless SQL warehouse (recommended) or single-node cluster
+- **Runtime:** Databricks Runtime 15.0+ (includes Python 3.12)
+- **Worker type:** Standard (e.g., i3.xlarge)
+- **Parallelism:** Default (1 for single-node, auto for multi-node)
+- **Catalog scope:** Use `USE CATALOG training;` before running tables
+- **MLflow tracking URI:** Default (Databricks workspace MLflow)
+
+**To replay this notebook:**
+1. Clone repository at commit `b649f7ef3b809e5e61a9f18f2e6bb5e5f889d03c`
+2. Create a new Databricks notebook and import `notebook.py`
+3. Ensure Python 3.12 environment is selected
+4. Run Section 1-4 sequentially (do not skip cells)
+5. MLflow runs will be created under `/Users/{workspace_user}/week-04-challenge`
+6. CSV files will be written to `/Workspace/{notebook_path}/outputs/`

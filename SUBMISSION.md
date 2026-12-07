@@ -180,8 +180,76 @@ After null filtering, the following matrices were created:
 
 ## Two candidates, from the record
 
-The two runs (names and IDs), what each recorded, and how they compare with each other and with
-the accuracy they must beat.
+Both candidates were trained on 2020-2022 data (2,037 rows after null filtering) and evaluated on 2023 holdout data (1,006 rows). The baseline accuracy to beat is **85.4%** (all predictions = 'no change').
+
+### Candidate 1: Logistic Regression
+
+- Run Name: `Logistic Regression`
+- Run ID: `9433e9acfe0d41858830fea1da6a500e`
+- Model Architecture: Logistic Regression with standard scaling
+- Parameters:
+  - fit_intercept: True
+  - max_iter: 1000
+  - random_state: 42
+  - scaling: standard_scaler
+
+**Performance on 2023 Validation Set (1,006 eligible returns):**
+
+| Metric | Value |
+|--------|-------|
+| Accuracy | 91.56% |
+| Precision | 71.43% |
+| Recall | 6.33% |
+| True Positives (TP) | 5 |
+| False Positives (FP) | 2 |
+| True Negatives (TN) | 819 |
+| False Negatives (FN) | 74 |
+
+**Analysis:** This model achieves strong accuracy (91.56%, well above 85.4% baseline) but is highly conservative in flagging returns for examination. It identifies only 5 returns as 'change' out of 79 actual changes in the 2023 holdout (6.33% recall). When it does flag a return, it's correct 71% of the time, but it misses 74 out of 79 actual changes. This high precision / low recall trade-off suggests the model is biased toward the majority class and would minimize false positives to the Harbor group.
+
+### Candidate 2: Decision Tree
+
+- Run Name: `Decision Tree`
+- Run ID: `fbb390c6f8be49eda182143bba5006af`
+- Model Architecture: Decision Tree classifier (depth-limited to prevent overfitting)
+- Parameters:
+  - max_depth: 5
+  - min_samples_split: 20
+  - min_samples_leaf: 10
+  - random_state: 42
+
+**Performance on 2023 Validation Set (1,006 eligible returns):**
+
+| Metric | Value |
+|--------|-------|
+| Accuracy | 91.44% |
+| Precision | 53.13% |
+| Recall | 21.52% |
+| True Positives (TP) | 17 |
+| False Positives (FP) | 15 |
+| True Negatives (TN) | 806 |
+| False Negatives (FN) | 62 |
+
+**Analysis:** This model also exceeds the baseline (91.44% > 85.4%) but with a different strategy. It identifies 32 returns as 'change' (17 TP + 15 FP), catching 17 out of 79 actual changes in the holdout (21.52% recall). Its precision is lower (53.13%), meaning about half of its flagged returns are false alarms. It still misses 62 actual changes but reduces false negatives more aggressively than Logistic Regression, favoring sensitivity over specificity.
+
+---
+
+### Comparison Between Candidates
+
+| Aspect | Logistic Regression | Decision Tree | Trade-off |
+|--------|--------|--------|--------|
+| Accuracy | 91.56% | 91.44% | LR by 0.12 pp |
+| Precision | 71.43% | 53.13% | LR by 18.3 pp |
+| Recall | 6.33% | 21.52% | DT by 15.19 pp |
+| Returns Flagged (TP + FP) | 7 | 32 | DT flags 4.6× more |
+| Correctly Flagged (TP) | 5 | 17 | DT catches 3.4× more true changes |
+| Missed Changes (FN) | 74 | 62 | DT misses 12 fewer changes |
+
+**Key Trade-off Summary:**
+- **Logistic Regression** prioritizes specificity: very few false alarms (95% precision), but catches only 6% of actual changes. Best if minimizing examination of non-changing returns is critical.
+- **Decision Tree** prioritizes sensitivity: catches 21% of actual changes, but flags more false positives. Best if maximizing detection of examining returns is critical.
+
+Both candidates exceed the 85.4% baseline, representing opposite strategies appropriate for different Harbor group priorities regarding examination capacity and error costs.
 
 ## Which error costs more for this group, and the list
 

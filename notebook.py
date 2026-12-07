@@ -76,7 +76,59 @@ assert practice_result == {"connection_check": 1}
 
 # COMMAND ----------
 
+# MAGIC %sql
+# MAGIC -- Your work here.
+# MAGIC Select * from training.to6_challenge4_inputs.closed_returns
+
+# COMMAND ----------
+
+# MAGIC %sql
+# MAGIC select exam_result, count(*) 
+# MAGIC   from training.to6_challenge4_inputs.closed_returns
+# MAGIC group by exam_result
+
+# COMMAND ----------
+
+changed = 287
+not_changed = 2713
+total_with_a_value = changed + not_changed
+baseline = not_changed / total_with_a_value
+print(f"Baseline: {baseline:.2%} of returns did not change.")
 # Your work here.
+#
+
+
+# COMMAND ----------
+
+# MAGIC %sql
+# MAGIC select * from training.to6_challenge4_inputs.new_returns
+
+# COMMAND ----------
+
+# MAGIC %sql
+# MAGIC select tax_year, exam_result, count(*) 
+# MAGIC   from training.to6_challenge4_inputs.closed_returns
+# MAGIC group by tax_year, exam_result
+# MAGIC order by 1,2
+
+# COMMAND ----------
+
+changed_training = 62 + 77 + 53
+not_changed_training = 588 + 573 + 647
+total_for_training = changed_training + not_changed_training
+training_baseline = not_changed_training / total_for_training
+
+changed_validation = 95
+not_changed_validation = 905
+total_for_validation = changed_validation + not_changed_validation
+validation_baseline = not_changed_validation / total_for_validation
+
+
+
+print(f"Training baseline: {training_baseline:.2%} of returns did not change.")
+print(f"Validation baseline: {validation_baseline:.2%} of returns did not change.")
+# Your work here.
+
 
 # COMMAND ----------
 

@@ -237,6 +237,114 @@ print(f"\nRandom seed set to: {RANDOM_SEED}")
 # COMMAND ----------
 
 # Your work here.
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+
+pipeline = Pipeline([
+    ('scaler', StandardScaler()),
+    ('model', LogisticRegression(fit_intercept=True, random_state=42, max_iter=1000))
+])
+# Fit on training data
+pipeline.fit(X_train, y_train)
+
+# Get predictions on validation set
+y_valid_pred_proba = pipeline.predict_proba(X_valid)[:, 1]  # Probability of 'change'
+y_valid_pred = pipeline.predict(X_valid)  # Binary predictions (0 or 1)
+
+# COMMAND ----------
+
+from sklearn.metrics import confusion_matrix, precision_score, recall_score, accuracy_score
+
+tn, fp, fn, tp = confusion_matrix(y_valid, y_valid_pred, labels=['no change', 'change']).ravel()
+precision = precision_score(y_valid, y_valid_pred, pos_label='change')
+recall = recall_score(y_valid, y_valid_pred, pos_label='change')
+accuracy = accuracy_score(y_valid, y_valid_pred)
+
+# COMMAND ----------
+
+import mlflow
+
+mlflow.set_experiment(EXPERIMENT)
+mlflow.start_run(tags={"mlflow.runName": "Logistic Regression"})
+
+# Log parameters
+mlflow.log_params({
+    "model_type": "logistic_regression",
+    "scaling": "standard_scaler",
+    "fit_intercept": True,
+    "max_iter": 1000,
+    "random_state": 42
+})
+
+# Log metrics
+mlflow.log_metrics({
+    "tp": tp,
+    "fp": fp,
+    "fn": fn,
+    "tn": tn,
+    "precision": precision,
+    "recall": recall,
+    "accuracy": accuracy
+})
+
+run_id_lr = mlflow.active_run().info.run_id
+mlflow.end_run()
+print(f"Logistic Regression run ID: {run_id_lr}")
+
+# COMMAND ----------
+
+from sklearn.tree import DecisionTreeClassifier
+
+dt_model = DecisionTreeClassifier(
+    max_depth=5,  # Limit depth to prevent overfitting
+    min_samples_split=20,  # Require minimum samples per split
+    min_samples_leaf=10,  # Require minimum samples per leaf
+    random_state=42
+)
+
+# Fit directly on raw data
+dt_model.fit(X_train, y_train)
+
+# Get predictions on validation set
+y_valid_pred_proba_dt = dt_model.predict_proba(X_valid)[:, 1]  # Probability of 'change'
+y_valid_pred_dt = dt_model.predict(X_valid)  # Binary predictions
+
+# COMMAND ----------
+
+tn_dt, fp_dt, fn_dt, tp_dt = confusion_matrix(y_valid, y_valid_pred_dt, labels=['no change', 'change']).ravel()
+precision_dt = precision_score(y_valid, y_valid_pred_dt, pos_label='change')
+recall_dt = recall_score(y_valid, y_valid_pred_dt, pos_label='change')
+accuracy_dt = accuracy_score(y_valid, y_valid_pred_dt)
+
+# COMMAND ----------
+
+mlflow.set_experiment(EXPERIMENT)
+mlflow.start_run(tags={"mlflow.runName": "Decision Tree"})
+
+# Log parameters
+mlflow.log_params({
+    "model_type": "decision_tree",
+    "max_depth": 5,
+    "min_samples_split": 20,
+    "min_samples_leaf": 10,
+    "random_state": 42
+})
+
+# Log metrics
+mlflow.log_metrics({
+    "tp": tp_dt,
+    "fp": fp_dt,
+    "fn": fn_dt,
+    "tn": tn_dt,
+    "precision": precision_dt,
+    "recall": recall_dt,
+    "accuracy": accuracy_dt
+})
+
+run_id_dt = mlflow.active_run().info.run_id
+mlflow.end_run()
+print(f"Decision Tree run ID: {run_id_dt}")
 
 # COMMAND ----------
 
@@ -252,17 +360,20 @@ def export_candidate_runs(first_run_id, second_run_id):
     rows = []
     for run_id in (first_run_id, second_run_id):
         run = mlflow.get_run(run_id)
+        print(run)
         if run.info.status != "FINISHED" or run.info.experiment_id != experiment.experiment_id:
             raise ValueError("A candidate run is unfinished or belongs to another experiment.")
         row = {"run_id": run_id, "run_name": run.data.tags.get("mlflow.runName")}
         row.update({f"params.{k}": v for k, v in run.data.params.items()})
         row.update({f"metrics.{k}": v for k, v in run.data.metrics.items()})
-        rows.append(row)
+        rows.append(row)        
+    print(rows)
     OUTPUTS.mkdir(exist_ok=True)
     pd.DataFrame(rows).to_csv(OUTPUTS / "runs.csv", index=False)
 
 # COMMAND ----------
 
+export_candidate_runs(run_id_lr, run_id_dt)
 
 
 # COMMAND ----------

@@ -126,6 +126,57 @@ Feature engineering (applied to both):
     ├─ Create X (features): 8 columns
     └─ Create y (target): exam_result ('change' or 'no change')
 ```
+### Features used for training
+
+**Selected 8 features:**
+
+| Feature | Type | Reason | Known When |
+|---------|------|--------|-----------|
+| `tax_year` | int64 | Marks filing year for temporal patterns | At filing |
+| `wages_amt` | int64 | Total wages, key income indicator | At filing |
+| `wages_prior_year_amt` | int64 | Prior-year wages, shows income trend | At filing |
+| `agi_amt` | int64 | Adjusted gross income, computed on form | At filing |
+| `deduction_amt` | int64 | Deductions claimed on form | At filing |
+| `total_tax_amt` | int64 | Computed tax liability on form | At filing |
+| `withholding_amt` | float64 | Withholding shown on form (272 nulls handled) | At filing |
+| `prior_year_amended` | int64 | Binary: prior year amended (0 or 1) | At filing |
+
+**Columns excluded and why:**
+- `return_id`: Identifies individual filer → violates rule 2 (no identifying features)
+- `filer_zip`: Identifies location → violates rule 2 (no identifying features)
+- `posted_adjustment_amt`: Posted AFTER exam closes → violates rule 1 (only pre-exam data)
+- `synthetic_group`: Reserved for outcome 5 comparison only → violates rule 3 (synthetic_group never a feature)
+- `exam_result`: Target variable, not a feature
+
+### Null handling applied
+
+The dataset contains 272 null values in `withholding_amt` (8.5% of original table). To preserve data integrity—distinguishing between null withholding and zero withholding—rows with null `withholding_amt` are **excluded from both training and validation sets**.
+
+After filtering:
+- Training (2020-2022): 2,037 rows (113 rows removed)
+- Validation (2023): 1,006 rows (54 rows removed)
+- **Total rows with complete features: 3,043**
+
+### Training and validation data created
+
+After null filtering, the following matrices were created:
+
+| Dataset | Rows | Features | Label distribution |
+|---------|------|----------|-------------------|
+| X_train | 2,037 | 8 numeric columns | y_train: 190 'change' (9.3%), 1,847 'no change' (90.7%) |
+| X_valid | 1,006 | 8 numeric columns | y_valid: 93 'change' (9.2%), 913 'no change' (90.8%) |
+
+**Data quality verification:**
+- ✓ X_train.isna().sum().sum() = 0 (zero nulls)
+- ✓ X_valid.isna().sum().sum() = 0 (zero nulls)
+- ✓ All features are int64 or float64 (numeric)
+- ✓ Same features and preprocessing applied to both training and validation sets
+- ✓ Label distributions consistent between train and validation sets
+
+**Configuration:**
+- Random seed: 42 (for reproducibility)
+
+
 
 ## Two candidates, from the record
 

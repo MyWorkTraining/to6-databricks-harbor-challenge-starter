@@ -95,17 +95,6 @@ print(f"Rows with null exam_result: {closed_df['exam_result'].isna().sum()}")
 
 # COMMAND ----------
 
-changed = 287
-not_changed = 2713
-total_with_a_value = changed + not_changed
-baseline = not_changed / total_with_a_value
-print(f"Baseline: {baseline:.2%} of returns did not change.")
-# Your work here.
-#
-
-
-# COMMAND ----------
-
 # Group by tax year
 print("Distribution by tax year:")
 year_groups = closed_df.groupby('tax_year')['exam_result'].value_counts().unstack(fill_value=0)
@@ -126,22 +115,37 @@ print(f"  - no change: {(valid_years['exam_result'] == 'no change').sum()}")
 
 # COMMAND ----------
 
-changed_training = 62 + 77 + 53
-not_changed_training = 588 + 573 + 647
-total_for_training = changed_training + not_changed_training
-training_baseline = not_changed_training / total_for_training
+# For 2023 holdout (what we'll evaluate candidates on)
+valid_2023 = closed_df[closed_df['tax_year'] == 2023]
+valid_2023_eligible = valid_2023[valid_2023['exam_result'].notna()]
 
-changed_validation = 95
-not_changed_validation = 905
-total_for_validation = changed_validation + not_changed_validation
-validation_baseline = not_changed_validation / total_for_validation
+# Majority class
+majority_class = valid_2023_eligible['exam_result'].value_counts().idxmax()
+majority_count = valid_2023_eligible['exam_result'].value_counts().max()
+total_eligible = len(valid_2023_eligible)
 
+baseline_accuracy = majority_count / total_eligible
 
+print(f"2023 eligible returns (validation set): {total_eligible}")
+print(f"Majority class: {majority_class}")
+print(f"Majority count: {majority_count}")
+print(f"Baseline accuracy (all predictions = majority class): {baseline_accuracy:.1%}")
 
-print(f"Training baseline: {training_baseline:.2%} of returns did not change.")
-print(f"Validation baseline: {validation_baseline:.2%} of returns did not change.")
-# Your work here.
+# COMMAND ----------
 
+# Check for data quality issues
+print("Data quality check:")
+print(f"Missing values by column:")
+print(closed_df.isnull().sum())
+
+# Check if any features are problematic
+numeric_cols = closed_df.select_dtypes(include=['int64', 'float64']).columns
+for col in numeric_cols:
+    if col not in ['return_id', 'tax_year']:
+        print(f"\n{col}:")
+        print(f"  Range: {closed_df[col].min()} to {closed_df[col].max()}")
+        print(f"  Nulls: {closed_df[col].isnull().sum()}")
+        print(f"  Zeros: {(closed_df[col] == 0).sum()}")
 
 # COMMAND ----------
 
@@ -151,7 +155,77 @@ print(f"Validation baseline: {validation_baseline:.2%} of returns did not change
 
 # COMMAND ----------
 
-# Your work here.
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import train_test_split
+
+# Load from Databricks
+df = spark.sql("""
+    SELECT *
+    FROM training.to6_challenge4_inputs.closed_returns
+    WHERE tax_year IN (2020, 2021, 2022, 2023)
+      AND exam_result IS NOT NULL
+""").toPandas()
+
+print(f"Rows after filtering for years 2020-2023 and non-null exam_result: {len(df)}")
+# Expected: 3,000
+
+# Drop rows with null withholding_amt
+print(f"\nBefore dropping null withholding_amt: {len(df)}")
+print(f"Null values in withholding_amt: {df['withholding_amt'].isna().sum()}")
+
+df = df[df['withholding_amt'].notna()]
+
+print(f"After dropping null withholding_amt: {len(df)}")
+# Expected: ~2,920 (3,000 - 80 from 2023, as proportion similar)
+
+# Split by year (training vs validation)
+df_train_full = df[df['tax_year'].isin([2020, 2021, 2022])]
+df_valid = df[df['tax_year'] == 2023]
+
+print(f"\nTraining set (2020-2022): {len(df_train_full)} rows")
+print(f"Validation set (2023): {len(df_valid)} rows")
+
+# Select features
+feature_cols = [
+    'tax_year',
+    'wages_amt',
+    'wages_prior_year_amt',
+    'agi_amt',
+    'deduction_amt',
+    'total_tax_amt',
+    'withholding_amt',
+    'prior_year_amended'
+]
+
+X_train = df_train_full[feature_cols]
+y_train = df_train_full['exam_result']
+
+X_valid = df_valid[feature_cols]
+y_valid = df_valid['exam_result']
+
+print(f"\nX_train shape: {X_train.shape}")
+print(f"y_train shape: {y_train.shape}")
+print(f"X_valid shape: {X_valid.shape}")
+print(f"y_valid shape: {y_valid.shape}")
+
+# Step 4.5: Verify label distribution
+print(f"\nTraining label distribution:")
+print(y_train.value_counts())
+
+print(f"\nValidation label distribution:")
+print(y_valid.value_counts())
+
+# Check for data quality
+print(f"\nData quality check:")
+print(f"X_train has NaN: {X_train.isna().sum().sum()}")
+print(f"X_valid has NaN: {X_valid.isna().sum().sum()}")
+print(f"y_train has NaN: {y_train.isna().sum()}")
+print(f"y_valid has NaN: {y_valid.isna().sum()}")
+
+# Document random seed for reproducibility
+RANDOM_SEED = 42  # Fixed seed for reproducible train/test splits
+print(f"\nRandom seed set to: {RANDOM_SEED}")
 
 # COMMAND ----------
 
@@ -189,13 +263,18 @@ def export_candidate_runs(first_run_id, second_run_id):
 
 # COMMAND ----------
 
+
+
+# COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## 4. Set the group's list
 # MAGIC See CHALLENGE.md, outcome 4, and rule 7.
 
 # COMMAND ----------
 
-# Your work here.
+# MAGIC %md
+# MAGIC # Your work here.
 
 # COMMAND ----------
 

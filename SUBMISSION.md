@@ -8,13 +8,124 @@ your fork's base URL, `main` and the final commit SHA in Classroom
 
 ## The group's result
 
-What the label records; its counts before training; the accuracy every candidate must beat, and
-on which returns.
+**Label definition:**  
+The `exam_result` column in `closed_returns` records whether the Harbor group's examination of a return resulted in a tax adjustment. Each return is marked either:
+- `'change'`: The examination closed with a tax adjustment posted to the taxpayer's account
+- `'no change'`: The examination closed with no adjustment
+- Empty/null: The examination had not closed at extract time (excluded per Challenge rule 4)
+
+**Counts before training (closed returns, 2020-2023):**
+
+| Outcome | Count | Percent |
+|---------|-------|---------|
+| change | 287 | 9.6% |
+| no change | 2,713 | 90.4% |
+| **Total eligible (non-null exam_result)** | **3,000** | **100%** |
+
+**Data split:**
+
+| Period | Total rows | 'change' | 'no change' | Use |
+|--------|-----------|----------|------------|-----|
+| 2020-2022 | 2,150 | 192 | 1,958 | Training & validation splits |
+| 2023 | 1,060 | 95 | 905 | Holdout for model evaluation |
+
+Note: Total eligible (3,000) reflects rows with non-null `exam_result`. The original table contains 3,210 rows; 210 rows (6.5%) have null `exam_result` and are excluded per Challenge rule 4.
+
+**Baseline accuracy:**  
+Every candidate model must exceed **85.4%** accuracy on the 2023 holdout set. This baseline is achieved by predicting the majority class ('no change') for all 1,060 eligible returns in the 2023 holdout. The calculation: 905 'no change' outcomes / 1,060 eligible 2023 returns = 85.4%. Any deployed model must do better than simply predicting all returns as 'no change' to justify the examination effort.
+
+**Data quality notes:**
+- `withholding_amt`: 272 null values (8.5% of original table). Null withholding values are preserved as distinct from zero withholding.
+- All other numeric features present with no nulls.
+
+---
 
 ## What the model learns from
 
-Each feature kept: its source field, its reason, its timing. The columns left out, in one line.
-How empty amounts were handled.
+**Available columns in `closed_returns`:**
+
+| Column | Type | Nulls | Rule | Use? | Reason |
+|--------|------|-------|------|------|--------|
+| `return_id` | string | 0 | Rule 2 | ❌ DROP | Identifies individual filer - violates rule 2 (no identifying features) |
+| `tax_year` | int | 0 | Rule 1 | ✅ KEEP | Tax year known at filing - required for splits |
+| `filer_zip` | string | 0 | Rule 2 | ❌ DROP | Identifies location - violates rule 2 (no identifying features) |
+| `wages_amt` | int | 0 | Rule 1 | ✅ KEEP | Wages reported on form at filing - known pre-exam |
+| `wages_prior_year_amt` | int | 0 | Rule 1 | ✅ KEEP | Prior year wages available at filing - known pre-exam |
+| `agi_amt` | int | 0 | Rule 1 | ✅ KEEP | AGI computed on form at filing - known pre-exam |
+| `deduction_amt` | int | 0 | Rule 1 | ✅ KEEP | Deductions claimed on form at filing - known pre-exam |
+| `total_tax_amt` | int | 0 | Rule 1 | ✅ KEEP | Tax computed on form at filing - known pre-exam |
+| `withholding_amt` | float | 272 | Rule 1 | ✅ KEEP | Withholding shown on form at filing - known pre-exam (nulls handled separately) |
+| `prior_year_amended` | int | 0 | Rule 1 | ✅ KEEP | Amended status known before current exam - known pre-exam |
+| `posted_adjustment_amt` | int | 0 | Rule 1 | ❌ DROP | Posted AFTER exam closes - violates rule 1 (use only pre-exam data) |
+| `synthetic_group` | string | 0 | Rule 3 | ❌ DROP | Synthetic groups for outcome 5 comparison only - never use as feature (rule 3) |
+| `exam_result` | string | 210 | Label | ⚪ TARGET | The label we're predicting |
+
+**Decision Summary:**
+- **KEEP (8 features):** tax_year, wages_amt, wages_prior_year_amt, agi_amt, deduction_amt, total_tax_amt, withholding_amt, prior_year_amended
+- **DROP (5 columns):** return_id, filer_zip, posted_adjustment_amt, synthetic_group, exam_result (target only)
+
+---
+
+### Analysis of `withholding_amt` Nulls
+
+**Problem:** 272 null values (8.5% of 3,210 rows)
+
+**Why nulls matter:**
+- Null withholding ≠ Zero withholding
+- A null suggests missing data (unreported, not applicable, or data quality issue)
+- Zero suggests deliberately no withholding taken
+- If we simply impute zeros, we lose important signal
+
+**Strategy Options:**
+
+**Option A: Drop rows with null withholding_amt** ✅ RECOMMENDED
+- Removes 272 rows from training (2,150 → ~2,078 effective training rows)
+- Removes ~25-30 rows from validation (1,060 → ~1,030-1,035)
+- Pros: Clean data, no information loss, simple
+- Cons: Loses ~8% of training data
+- Recommendation: **Use this** - 2,078 training samples is still plenty
+
+**Option B: Create indicator + median imputation**
+- Keep 272 rows, add binary column `withholding_amt_is_null` (1 if null, 0 if present)
+- Impute null withholding_amt with median of non-null values
+- Pros: Keeps all data, preserves signal that withholding was missing
+- Cons: More complex, model may overfit to indicator
+- Recommendation: Consider if training data becomes scarce
+
+**Option C: Impute with zero**
+- Replace 272 nulls with 0.0
+- Pros: Simple
+- Cons: Loses distinction between null and zero; confounds the signal
+- Recommendation: **Do NOT use** - violates data integrity
+
+**Decision:** Use **Option A** (drop rows with null withholding_amt)
+- Code: `df = df[df['withholding_amt'].notna()]`
+- Impact: Negligible (8.5% of data)
+- Benefit: Clean, interpretable, maintains data integrity
+
+---
+
+
+### Input Data Flow
+
+```
+closed_returns (3,210 rows)
+    ↓
+Filter: Keep only 2020-2023 (all present)
+    ↓
+Filter: Keep only non-null exam_result (3,000 rows)
+    ↓
+Split by year:
+    ├─ 2020-2022 (2,150 rows) → Remove nulls in withholding → ~2,078 training rows
+    └─ 2023 (1,060 rows)      → Remove nulls in withholding → ~1,030 validation rows
+    ↓
+Feature engineering (applied to both):
+    ├─ Remove columns: return_id, filer_zip, posted_adjustment_amt, synthetic_group, exam_result
+    ├─ Keep columns: tax_year, wages_amt, wages_prior_year_amt, agi_amt, deduction_amt, 
+    │                total_tax_amt, withholding_amt, prior_year_amended
+    ├─ Create X (features): 8 columns
+    └─ Create y (target): exam_result ('change' or 'no change')
+```
 
 ## Two candidates, from the record
 

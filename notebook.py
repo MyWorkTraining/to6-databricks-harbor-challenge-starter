@@ -384,6 +384,420 @@ export_candidate_runs(run_id_lr, run_id_dt)
 
 # COMMAND ----------
 
+import pandas as pd
+
+# Create confusion matrix table
+from sklearn.metrics import confusion_matrix
+
+# LR confusion matrix
+tn_lr, fp_lr, fn_lr, tp_lr = confusion_matrix(y_valid, y_valid_pred, labels=['no change', 'change']).ravel()
+
+# DT confusion matrix  
+tn_dt, fp_dt, fn_dt, tp_dt = confusion_matrix(y_valid, y_valid_pred_dt, labels=['no change', 'change']).ravel()
+
+# Create comparison table
+comparison_df = pd.DataFrame({
+    'Metric': ['True Positives (TP)', 'False Positives (FP)', 'True Negatives (TN)', 'False Negatives (FN)',
+               'Accuracy', 'Precision', 'Recall'],
+    'Logistic Regression': [tp_lr, fp_lr, tn_lr, fn_lr,
+                           accuracy, precision, recall],
+    'Decision Tree': [tp_dt, fp_dt, tn_dt, fn_dt,
+                     accuracy_dt, precision_dt, recall_dt]
+})
+
+print("=== CANDIDATE COMPARISON ON 2023 HOLDOUT ===")
+print(comparison_df.to_string(index=False))
+
+# Calculate which model minimizes FP (our priority)
+print(f"\n=== ERROR COST ANALYSIS ===")
+print(f"Logistic Regression:")
+print(f"  - False Positives: {int(fp_lr)} (wasted exams = {int(fp_lr)} × 6 hours = {int(fp_lr*6)} hours)")
+print(f"  - False Negatives: {int(fn_lr)} (missed changes)")
+print(f"  - Precision: {precision*100:.2f}% (71% hit rate → examiner trust)")
+
+print(f"\nDecision Tree:")
+print(f"  - False Positives: {int(fp_dt)} (wasted exams = {int(fp_dt)} × 6 hours = {int(fp_dt*6)} hours)")
+print(f"  - False Negatives: {int(fn_dt)} (missed changes)")
+print(f"  - Precision: {precision_dt*100:.2f}% (53% hit rate → lower trust)")
+
+print(f"\n=== DECISION ===")
+print(f"Logistic Regression selected: Saves {int(fp_dt - fp_lr)} false alarms ({int((fp_dt-fp_lr)*6)} examiner-hours)")
+print(f"Cost: {int(fn_lr - fn_dt)} additional missed changes vs Decision Tree")
+
+# COMMAND ----------
+
+# Step 1: Choose Logistic Regression
+print("=== MODEL SELECTION ===")
+chosen_model = "Logistic Regression"
+chosen_run_id = run_id_lr  # From Section 3
+print(f"Chosen model: {chosen_model}")
+print(f"Run ID: {chosen_run_id}")
+
+# Step 2: Calculate capacity threshold
+n_valid = len(y_valid)
+capacity_pct = 0.04  # 4% per rule 7
+capacity_cutoff_count = int(np.ceil(n_valid * capacity_pct))
+
+print(f"\n=== THRESHOLD CALCULATION ===")
+print(f"2023 eligible returns: {n_valid}")
+print(f"Capacity: {capacity_pct*100}% = {capacity_cutoff_count} returns")
+
+# Sort by LR confidence score (descending)
+valid_scores_lr = y_valid_pred_proba # Probability of 'change'
+sorted_indices = np.argsort(valid_scores_lr)[::-1]  # Highest scores first
+
+# Get capacity cutoff score
+capacity_cutoff_score = valid_scores_lr[sorted_indices[capacity_cutoff_count - 1]]
+print(f"Capacity cutoff score: {capacity_cutoff_score:.6f}")
+print(f"(Score of the {capacity_cutoff_count}th return)")
+
+# Step 3: Apply threshold and tie-breaking
+# Flags: returns at or above capacity cutoff
+flags_at_capacity = valid_scores_lr >= capacity_cutoff_score
+
+# Count how many returns share the cutoff score
+n_at_cutoff = np.sum(valid_scores_lr == capacity_cutoff_score)
+n_above_cutoff = np.sum(valid_scores_lr > capacity_cutoff_score)
+n_flagged = n_above_cutoff + n_at_cutoff
+
+print(f"\nReturns above capacity cutoff: {n_above_cutoff}")
+print(f"Returns equal to capacity cutoff: {n_at_cutoff}")
+print(f"Total flagged (at capacity): {n_flagged}")
+
+# Tie-breaker: return_id ascending (oldest first)
+# Create dataframe with scores and IDs
+valid_df = pd.DataFrame({
+    'return_id': X_valid.index,  # Assuming X_valid has return_id as index
+    'score': valid_scores_lr,
+    'actual_change': y_valid.values,
+    'flagged': flags_at_capacity
+})
+
+# Apply tie-breaker for returns at cutoff score
+valid_df_sorted = valid_df.sort_values(by=['score', 'return_id'], ascending=[False, True])
+
+# Mark final selection
+valid_df_sorted['selected'] = False
+valid_df_sorted.loc[valid_df_sorted.index[:n_flagged], 'selected'] = True
+
+print(f"\n=== TIE-BREAKING RULE ===")
+print(f"When returns share the score at capacity cutoff:")
+print(f"  Order by return_id ascending (oldest filer ID first)")
+print(f"Result: {n_flagged} returns selected")
+
+# Step 4: Export holdout_predictions.csv
+# This file must have both candidates' predictions
+# Format: run_id, return_id, change_score, selected, actual_change
+
+holdout_lr = pd.DataFrame({
+    'run_id': chosen_run_id,
+    'return_id': X_valid.index,
+    'change_score': valid_scores_lr,
+    'selected': valid_df_sorted['selected'].values,
+    'actual_change': (y_valid == 'change').astype(int).values
+})
+
+# Also add Decision Tree for comparison
+holdout_dt = pd.DataFrame({
+    'run_id': run_id_dt,
+    'return_id': X_valid.index,
+    'change_score': y_valid_pred_proba_dt,
+    'selected': (y_valid_pred_proba_dt >= np.percentile(y_valid_pred_proba_dt, 96)).astype(int),
+    'actual_change': (y_valid == 'change').astype(int).values
+})
+
+# Combine and export
+holdout_all = pd.concat([holdout_lr, holdout_dt], ignore_index=True)
+holdout_all.to_csv(OUTPUTS / 'holdout_predictions.csv', index=False)
+
+print(f"\n✓ Exported holdout_predictions.csv")
+print(f"  Rows: {len(holdout_all)} ({len(holdout_lr)} LR + {len(holdout_dt)} DT)")
+print(f"  Columns: {list(holdout_all.columns)}")
+
+# COMMAND ----------
+
+import numpy as np
+import pandas as pd
+
+# Step 1: Load new returns
+print("=== LOAD 2024 NEW RETURNS ===")
+
+# Load from Databricks table
+df_new = spark.table(NEW_TABLE).toPandas()
+print(f"Total new returns: {len(df_new)}")
+print(f"Columns: {list(df_new.columns)}")
+
+# Check for missing values
+print(f"\nMissing values by column:")
+missing = df_new.isnull().sum()
+print(missing[missing > 0])
+
+# Step 2: Prepare features (same as validation set)
+# Select the same feature columns used in training
+feature_cols = X_train.columns.tolist()
+print(f"\nFeatures to use: {feature_cols}")
+
+# Create feature matrix
+X_new = df_new[feature_cols].copy()
+
+# Check for NaN again
+print(f"\nNaN count in X_new before cleaning: {X_new.isnull().sum().sum()}")
+
+# Step 3: Handle NaN values
+# IMPORTANT: Use the same strategy as your training data
+# Option A: Drop rows with any NaN
+n_before = len(X_new)
+X_new_clean = X_new.dropna()
+n_after = len(X_new_clean)
+n_dropped = n_before - n_after
+
+print(f"\nHandling NaN:")
+print(f"  Before cleaning: {n_before} returns")
+print(f"  After dropping NaN: {n_after} returns")
+print(f"  Dropped: {n_dropped} returns")
+
+# Keep track of which rows remain
+valid_indices = X_new_clean.index
+df_new_clean = df_new.loc[valid_indices].copy()
+
+# Step 4: Score with pipeline
+print(f"\n=== SCORING WITH LOGISTIC REGRESSION ===")
+scores_new = pipeline.predict_proba(X_new_clean)[:, 1]  # Probability of 'change'
+print(f"Scores range: [{scores_new.min():.6f}, {scores_new.max():.6f}]")
+
+# Step 5: Apply capacity threshold (4% of valid returns)
+n_new = len(X_new_clean)
+capacity_pct = 0.04
+capacity_cutoff_count = int(np.ceil(n_new * capacity_pct))
+
+print(f"\n=== THRESHOLD CALCULATION ===")
+print(f"2024 eligible returns: {n_new}")
+print(f"Capacity: {capacity_pct*100}% = {capacity_cutoff_count} returns")
+
+# Sort by score (descending), then by return_id (ascending for tie-breaking)
+new_df = pd.DataFrame({
+    'return_id': df_new_clean.index,
+    'score': scores_new
+})
+
+new_df_sorted = new_df.sort_values(by=['score', 'return_id'], ascending=[False, True])
+
+# Get capacity cutoff score
+capacity_cutoff_score = new_df_sorted.iloc[capacity_cutoff_count - 1]['score']
+print(f"Capacity cutoff score: {capacity_cutoff_score:.6f}")
+
+# Mark selections
+new_df_sorted['selected'] = False
+new_df_sorted.loc[new_df_sorted.index[:capacity_cutoff_count], 'selected'] = True
+
+n_selected = new_df_sorted['selected'].sum()
+print(f"\n=== SELECTION ===")
+print(f"Returns selected: {n_selected} out of {n_new} eligible")
+
+# Step 6: Export new_returns_list.csv
+new_returns_list = pd.DataFrame({
+    'return_id': new_df_sorted['return_id'].values,
+    'change_score': new_df_sorted['score'].values,
+    'selected': new_df_sorted['selected'].values.astype(int)
+})
+
+#output_dir = "/dbfs/mnt/group/outputs"
+#os.makedirs(output_dir, exist_ok=True)
+new_returns_list.to_csv(f"{OUTPUTS}/new_returns_list.csv", index=False)
+
+print(f"\n=== EXPORT ===")
+print(f"Exported: outputs/new_returns_list.csv")
+print(f"Rows: {len(new_returns_list)}")
+print(f"Columns: {list(new_returns_list.columns)}")
+print(f"\nTop 10 selected returns:")
+print(new_returns_list[new_returns_list['selected'] == 1].head(10))
+
+# Keep the sorted dataframe for Section 4d
+# (we'll use new_df_sorted to identify the top return for explanation)
+
+# COMMAND ----------
+
+import pandas as pd
+
+# FIRST: Define the pushes function (copied from Section 5)
+try:
+    import shap
+except ImportError:
+    raise ImportError("Run the pinned %pip install cell at the top, then the restartPython cell. "
+                      "Rerun setup and your model cells before this cell.")
+
+def pushes(model, X_train: pd.DataFrame, X_return: pd.DataFrame, *, change_label=None) -> pd.DataFrame:
+    """How far each feature moved X_return's output from that of a return with average values.
+
+    model: a fitted LogisticRegression or DecisionTreeClassifier, or a Pipeline ending in one.
+    X_train: the training features. X_return: one row with the same columns in the same order.
+    A pipeline must preserve the feature names and order (for example, a StandardScaler).
+    For a different label encoding, pass the fitted class that means change as change_label.
+    """
+    if len(X_return) != 1 or not X_return.columns.equals(X_train.columns):
+        raise ValueError("Supply one return with the training features in the same order.")
+    steps = getattr(model, "steps", None)
+    estimator = steps[-1][1] if steps else model
+    classes = list(estimator.classes_)
+    if change_label is None:
+        change_label = "change" if "change" in classes else 1
+    if len(classes) != 2 or change_label not in classes:
+        raise ValueError("Supply a binary classifier and set change_label to the class that means change.")
+    change_index = classes.index(change_label)
+
+    background, row = X_train, X_return
+    if steps and len(steps) > 1:
+        preprocessing = model[:-1]
+        if (not hasattr(preprocessing, "get_feature_names_out")
+                or list(preprocessing.get_feature_names_out()) != list(X_train.columns)):
+            raise ValueError("For transformed features, call pushes with the final estimator and the "
+                             "transformed training and return DataFrames, labelled with their output features.")
+        background = preprocessing.transform(X_train)
+        row = preprocessing.transform(X_return)
+
+    if hasattr(estimator, "coef_"):
+        # Binary logistic coefficients explain classes_[1]; the other class has opposite log-odds.
+        values, unit = shap.LinearExplainer(estimator, background).shap_values(row), "log-odds"
+        if change_index == 0:
+            values = -values
+    else:
+        values, unit = shap.TreeExplainer(estimator, background).shap_values(row), "score"
+        if isinstance(values, list):
+            values = values[change_index]
+        else:
+            values = values[..., change_index]
+    table = pd.DataFrame({"feature": list(X_train.columns), "value": X_return.iloc[0].tolist(),
+                          "push": [round(float(v), 3) for v in values[0]]})
+    print(f"Pushes in {unit}, largest first. A push is evidence of what moved the score, never a finding.")
+    return table.reindex(table["push"].abs().sort_values(ascending=False).index).reset_index(drop=True)
+
+# COMMAND ----------
+
+# NOW use it:
+print("=== TOP RETURN EXPLANATION ===")
+
+# Get the top selected return (highest score)
+top_selected = new_returns_list[new_returns_list['selected'] == 1].iloc[0]
+top_return_id = top_selected['return_id']
+top_score = top_selected['change_score']
+
+print(f"Top return ID: {top_return_id}")
+print(f"Model score: {top_score:.6f}")
+
+# Get the actual feature values for this return
+X_top_return = X_new_clean.loc[[top_return_id]]
+print(f"\nFeatures for top return:")
+print(X_top_return)
+
+# Calculate feature pushes (how much each feature contributed)
+pushes_df = pushes(pipeline, X_train, X_top_return)
+print(f"\nFeature pushes (evidence of score):")
+print(pushes_df)
+
+# Get training data statistics for context
+train_stats = X_train.describe().loc[['mean', 'std']].T
+print(f"\nTraining set feature statistics:")
+print(train_stats)
+
+# Identify which features most influenced the score
+top_features = pushes_df.head(3)
+print(f"\nTop 3 features influencing score:")
+for idx, row in top_features.iterrows():
+    feature = row['feature']
+    value = row['value']
+    push = row['push']
+    train_mean = train_stats.loc[feature, 'mean']
+    deviation = value - train_mean
+    print(f"  {feature}: {value:.2f} (mean: {train_mean:.2f}, dev: {deviation:+.2f}, push: {push:.3f})")
+
+# Write explanation for SUBMISSION.md § 5
+print(f"\n=== EXPLANATION FOR SUBMISSION.MD § 5 ===")
+explanation = f"""
+Return {top_return_id} scored {top_score:.4f} on the Logistic Regression model, 
+ranking #{new_returns_list[new_returns_list['return_id'] == top_return_id].index[0] + 1} in the 2024 examination list. The model flagged this return 
+because {top_features.iloc[0]['feature']} and {top_features.iloc[1]['feature']}, which deviated from population norms.
+"""
+print(explanation)
+print("\n👉 Copy this to SUBMISSION.md § 5:")
+print(explanation.strip())
+
+# COMMAND ----------
+
+print("=== GROUPS A vs B ANALYSIS ===")
+
+# Get group labels for new returns
+df_new_with_group = df_new_clean[['return_id', 'synthetic_group']].copy()
+df_new_with_group['return_id'] = df_new_with_group.index
+
+# Merge with selected list
+new_with_group = new_returns_list.merge(
+    df_new_with_group, 
+    on='return_id',
+    how='left'
+)
+
+print(f"\nMerged data (first 5):")
+print(new_with_group.head())
+
+# Calculate selection rates by group
+print(f"\n=== SELECTION RATES BY GROUP ===")
+
+for group in ['A', 'B']:
+    group_data = new_with_group[new_with_group['synthetic_group'] == group]
+    n_group = len(group_data)
+    n_selected = group_data['selected'].sum()
+    pct_selected = (n_selected / n_group * 100) if n_group > 0 else 0
+    
+    print(f"\nGroup {group}:")
+    print(f"  Total returns: {n_group}")
+    print(f"  Selected: {n_selected}")
+    print(f"  Selection rate: {pct_selected:.1f}%")
+
+# Calculate gap
+group_a_data = new_with_group[new_with_group['synthetic_group'] == 'A']
+group_b_data = new_with_group[new_with_group['synthetic_group'] == 'B']
+
+n_a = len(group_a_data)
+n_b = len(group_b_data)
+n_a_selected = group_a_data['selected'].sum()
+n_b_selected = group_b_data['selected'].sum()
+
+pct_a = (n_a_selected / n_a * 100) if n_a > 0 else 0
+pct_b = (n_b_selected / n_b * 100) if n_b > 0 else 0
+gap = pct_a - pct_b
+
+print(f"\n=== GAP ANALYSIS ===")
+print(f"Group A selection rate: {pct_a:.1f}%")
+print(f"Group B selection rate: {pct_b:.1f}%")
+print(f"Gap (A - B): {gap:+.1f} percentage points")
+
+# Interpretation
+print(f"\n=== INTERPRETATION ===")
+if abs(gap) < 2:
+    interpretation = "The selection rates are nearly equal, suggesting the model treats both groups fairly."
+elif gap > 0:
+    interpretation = f"Group A has a {gap:.1f} pp higher selection rate, suggesting the model flags slightly more Group A returns."
+else:
+    interpretation = f"Group B has a {abs(gap):.1f} pp higher selection rate, suggesting the model flags slightly more Group B returns."
+
+print(interpretation)
+
+# Write for SUBMISSION.md § 6
+print(f"\n=== EXPLANATION FOR SUBMISSION.MD § 6 ===")
+group_comparison = f"""
+On the 2024 new returns ({n_a} Group A, {n_b} Group B):
+- Group A: {n_a_selected}/{n_a} selected ({pct_a:.1f}%)
+- Group B: {n_b_selected}/{n_b} selected ({pct_b:.1f}%)
+- Gap: {gap:+.1f} percentage points
+
+{interpretation}
+"""
+print(group_comparison)
+print("\n👉 Copy this to SUBMISSION.md § 6:")
+print(group_comparison.strip())
+
+# COMMAND ----------
+
 # MAGIC %md
 # MAGIC # Your work here.
 

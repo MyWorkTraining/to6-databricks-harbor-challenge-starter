@@ -1,0 +1,4 @@
+candidate,batch,batch_size,capacity,cutoff_score,n_above,n_equal,n_flagged
+Logistic Regression,2023 holdout,1000,40,0.31305711828995186,39,1,40
+Decision Tree,2023 holdout,1000,40,0.6,34,8,40
+Logistic Regression (chosen),2024 new returns,500,20,0.29785238778599255,19,1,20

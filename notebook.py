@@ -78,8 +78,21 @@ assert practice_result == {"connection_check": 1}
 
 import pandas as pd
 
+# Pinned input versions (Delta time travel; see each table's History in Catalog Explorer).
+# Every read of the two supplied tables in this notebook uses these versions.
+CLOSED_VERSION = 34
+NEW_VERSION = 13
+
+def read_closed():
+    return spark.read.option("versionAsOf", CLOSED_VERSION).table(CLOSED_TABLE)
+
+def read_new():
+    return spark.read.option("versionAsOf", NEW_VERSION).table(NEW_TABLE)
+
+print(f"Inputs pinned: {CLOSED_TABLE} v{CLOSED_VERSION}, {NEW_TABLE} v{NEW_VERSION}")
+
 # Load closed returns
-closed_df = spark.table('training.to6_challenge4_inputs.closed_returns').toPandas()
+closed_df = read_closed().toPandas()
 print(f"Total rows in closed_returns: {len(closed_df)}")
 print(f"Columns: {list(closed_df.columns)}")
 print(f"Data types:\n{closed_df.dtypes}")
@@ -102,8 +115,14 @@ print(year_groups)
 
 # COMMAND ----------
 
-train_years = closed_df[closed_df['tax_year'].isin([2020, 2021, 2022])]
-valid_years = closed_df[closed_df['tax_year'] == 2023]
+# Only returns with a closed result count (rule 4): an empty exam_result is neither outcome.
+with_result = closed_df[closed_df['exam_result'].notna()]
+train_years = with_result[with_result['tax_year'].isin([2020, 2021, 2022])]
+valid_years = with_result[with_result['tax_year'] == 2023]
+
+empty = closed_df[closed_df['exam_result'].isna()]
+print(f"Left out, no closed result: {len(empty)} rows "
+      f"({empty['tax_year'].value_counts().sort_index().to_dict()})")
 
 print(f"\nTraining data (2020-2022): {len(train_years)} rows")
 print(f"  - change: {(train_years['exam_result'] == 'change').sum()}")
@@ -160,24 +179,28 @@ import numpy as np
 from sklearn.model_selection import train_test_split
 
 # Load from Databricks
-df = spark.sql("""
-    SELECT *
-    FROM training.to6_challenge4_inputs.closed_returns
-    WHERE tax_year IN (2020, 2021, 2022, 2023)
-      AND exam_result IS NOT NULL
-""").toPandas()
+df = (read_closed()  # pinned to CLOSED_VERSION
+      .where("tax_year IN (2020, 2021, 2022, 2023) AND exam_result IS NOT NULL")
+      .toPandas())
 
 print(f"Rows after filtering for years 2020-2023 and non-null exam_result: {len(df)}")
 # Expected: 3,000
 
-# Drop rows with null withholding_amt
-print(f"\nBefore dropping null withholding_amt: {len(df)}")
-print(f"Null values in withholding_amt: {df['withholding_amt'].isna().sum()}")
+# Index by the real return ID (kept as a column too), so every export joins on return_id.
+df = df.sort_values('return_id', kind='mergesort').set_index('return_id', drop=False)
+df.index.name = None
 
-df = df[df['withholding_amt'].notna()]
+# Empty withholding: keep the row, flag it, and fill the amount with 0.
+# The flag keeps "no amount in the extract" (1) apart from a true $0 withheld (0).
+def prepare_features(frame):
+    out = frame.copy()
+    out['withholding_missing'] = out['withholding_amt'].isna().astype(int)
+    out['withholding_amt'] = out['withholding_amt'].fillna(0.0)
+    return out
 
-print(f"After dropping null withholding_amt: {len(df)}")
-# Expected: ~2,920 (3,000 - 80 from 2023, as proportion similar)
+print(f"Empty withholding_amt (flagged, not dropped): {df['withholding_amt'].isna().sum()}")
+print(f"True zero withholding_amt: {(df['withholding_amt'] == 0).sum()}")
+df = prepare_features(df)
 
 # Split by year (training vs validation)
 df_train_full = df[df['tax_year'].isin([2020, 2021, 2022])]
@@ -195,6 +218,7 @@ feature_cols = [
     'deduction_amt',
     'total_tax_amt',
     'withholding_amt',
+    'withholding_missing',
     'prior_year_amended'
 ]
 
@@ -249,7 +273,9 @@ pipeline = Pipeline([
 pipeline.fit(X_train, y_train)
 
 # Get predictions on validation set
-y_valid_pred_proba = pipeline.predict_proba(X_valid)[:, 1]  # Probability of 'change'
+# classes_ sorts alphabetically (['change', 'no change']), so pick the 'change' column by name.
+CHANGE_COL_LR = list(pipeline.classes_).index('change')
+y_valid_pred_proba = pipeline.predict_proba(X_valid)[:, CHANGE_COL_LR]  # Probability of 'change'
 y_valid_pred = pipeline.predict(X_valid)  # Binary predictions (0 or 1)
 
 # COMMAND ----------
@@ -274,19 +300,13 @@ mlflow.log_params({
     "scaling": "standard_scaler",
     "fit_intercept": True,
     "max_iter": 1000,
-    "random_state": 42
+    "random_state": 42,
+    "train_years": "2020-2022",
+    "eval_year": "2023",
+    "selection": "top 4 per 100 by change score, ties by return_id ascending"
 })
 
-# Log metrics
-mlflow.log_metrics({
-    "tp": tp,
-    "fp": fp,
-    "fn": fn,
-    "tn": tn,
-    "precision": precision,
-    "recall": recall,
-    "accuracy": accuracy
-})
+# Metrics are logged in section 4, from this candidate's final capacity flags on 2023.
 
 run_id_lr = mlflow.active_run().info.run_id
 mlflow.end_run()
@@ -307,7 +327,8 @@ dt_model = DecisionTreeClassifier(
 dt_model.fit(X_train, y_train)
 
 # Get predictions on validation set
-y_valid_pred_proba_dt = dt_model.predict_proba(X_valid)[:, 1]  # Probability of 'change'
+CHANGE_COL_DT = list(dt_model.classes_).index('change')
+y_valid_pred_proba_dt = dt_model.predict_proba(X_valid)[:, CHANGE_COL_DT]  # Probability of 'change'
 y_valid_pred_dt = dt_model.predict(X_valid)  # Binary predictions
 
 # COMMAND ----------
@@ -328,19 +349,13 @@ mlflow.log_params({
     "max_depth": 5,
     "min_samples_split": 20,
     "min_samples_leaf": 10,
-    "random_state": 42
+    "random_state": 42,
+    "train_years": "2020-2022",
+    "eval_year": "2023",
+    "selection": "top 4 per 100 by change score, ties by return_id ascending"
 })
 
-# Log metrics
-mlflow.log_metrics({
-    "tp": tp_dt,
-    "fp": fp_dt,
-    "fn": fn_dt,
-    "tn": tn_dt,
-    "precision": precision_dt,
-    "recall": recall_dt,
-    "accuracy": accuracy_dt
-})
+# Metrics are logged in section 4, from this candidate's final capacity flags on 2023.
 
 run_id_dt = mlflow.active_run().info.run_id
 mlflow.end_run()
@@ -373,7 +388,8 @@ def export_candidate_runs(first_run_id, second_run_id):
 
 # COMMAND ----------
 
-export_candidate_runs(run_id_lr, run_id_dt)
+# export_candidate_runs(run_id_lr, run_id_dt) is called in section 4, right after both runs'
+# metrics are logged from their final capacity flags.
 
 
 # COMMAND ----------
@@ -384,45 +400,65 @@ export_candidate_runs(run_id_lr, run_id_dt)
 
 # COMMAND ----------
 
+import numpy as np
 import pandas as pd
 
-# Create confusion matrix table
-from sklearn.metrics import confusion_matrix
+# Both candidates are judged on their FINAL flags: the 2023 list read at the group's capacity
+# (rule 7), not predict()'s default 0.5 threshold.
+n_valid = len(y_valid)
+capacity_pct = 0.04  # 4 returns for every 100 scored
+capacity_cutoff_count = int(np.ceil(n_valid * capacity_pct))
 
-# LR confusion matrix
-tn_lr, fp_lr, fn_lr, tp_lr = confusion_matrix(y_valid, y_valid_pred, labels=['no change', 'change']).ravel()
+# Rank by change score (highest first), break ties by return_id ascending, and flag exactly the
+# capacity count. Flags are written back by row position, so they stay aligned with X_valid.
+def capacity_flags(return_ids, scores, capacity_count):
+    scores = np.asarray(scores, dtype=float)
+    order = pd.DataFrame({'return_id': list(return_ids), 'score': scores, 'pos': np.arange(len(scores))})
+    order = order.sort_values(['score', 'return_id'], ascending=[False, True], kind='mergesort')
+    selected = np.zeros(len(scores), dtype=int)
+    selected[order['pos'].values[:capacity_count]] = 1
+    cutoff = float(order['score'].iloc[capacity_count - 1])
+    stats = {'batch_size': len(scores), 'capacity': capacity_count, 'cutoff_score': cutoff,
+             'n_above': int((scores > cutoff).sum()), 'n_equal': int((scores == cutoff).sum()),
+             'n_flagged': int(selected.sum())}
+    return selected, stats
 
-# DT confusion matrix  
-tn_dt, fp_dt, fn_dt, tp_dt = confusion_matrix(y_valid, y_valid_pred_dt, labels=['no change', 'change']).ravel()
+def final_flag_metrics(selected, actual):
+    tp_ = int(((selected == 1) & (actual == 1)).sum())
+    fp_ = int(((selected == 1) & (actual == 0)).sum())
+    fn_ = int(((selected == 0) & (actual == 1)).sum())
+    tn_ = int(((selected == 0) & (actual == 0)).sum())
+    return {'tp': tp_, 'fp': fp_, 'fn': fn_, 'tn': tn_,
+            'precision': tp_ / (tp_ + fp_) if tp_ + fp_ else 0.0,
+            'recall': tp_ / (tp_ + fn_) if tp_ + fn_ else 0.0,
+            'accuracy': (tp_ + tn_) / len(actual),
+            'n_flagged': int(selected.sum())}
 
-# Create comparison table
-comparison_df = pd.DataFrame({
-    'Metric': ['True Positives (TP)', 'False Positives (FP)', 'True Negatives (TN)', 'False Negatives (FN)',
-               'Accuracy', 'Precision', 'Recall'],
-    'Logistic Regression': [tp_lr, fp_lr, tn_lr, fn_lr,
-                           accuracy, precision, recall],
-    'Decision Tree': [tp_dt, fp_dt, tn_dt, fn_dt,
-                     accuracy_dt, precision_dt, recall_dt]
-})
+actual_valid = (y_valid == 'change').astype(int).values
+selected_lr, stats_lr = capacity_flags(X_valid.index, y_valid_pred_proba, capacity_cutoff_count)
+selected_dt, stats_dt = capacity_flags(X_valid.index, y_valid_pred_proba_dt, capacity_cutoff_count)
 
-print("=== CANDIDATE COMPARISON ON 2023 HOLDOUT ===")
-print(comparison_df.to_string(index=False))
+final_metrics = {}
+for name, sel, st in [('Logistic Regression', selected_lr, stats_lr), ('Decision Tree', selected_dt, stats_dt)]:
+    m = final_flag_metrics(sel, actual_valid)
+    m['capacity_cutoff_score'] = st['cutoff_score']
+    final_metrics[name] = m
 
-# Calculate which model minimizes FP (our priority)
-print(f"\n=== ERROR COST ANALYSIS ===")
-print(f"Logistic Regression:")
-print(f"  - False Positives: {int(fp_lr)} (wasted exams = {int(fp_lr)} × 6 hours = {int(fp_lr*6)} hours)")
-print(f"  - False Negatives: {int(fn_lr)} (missed changes)")
-print(f"  - Precision: {precision*100:.2f}% (71% hit rate → examiner trust)")
+comparison_df = pd.DataFrame(final_metrics)
+print(f"=== CANDIDATE COMPARISON ON 2023 HOLDOUT: FINAL FLAGS, {capacity_cutoff_count} of {n_valid} ===")
+print(comparison_df.to_string())
+print(f"\nBaseline to beat (all 'no change'): {(actual_valid == 0).mean():.1%} accuracy")
 
-print(f"\nDecision Tree:")
-print(f"  - False Positives: {int(fp_dt)} (wasted exams = {int(fp_dt)} × 6 hours = {int(fp_dt*6)} hours)")
-print(f"  - False Negatives: {int(fn_dt)} (missed changes)")
-print(f"  - Precision: {precision_dt*100:.2f}% (53% hit rate → lower trust)")
+# The two errors the group asked about, from the same final flags.
+print(f"\n=== THE TWO ERRORS ===")
+for name, m in final_metrics.items():
+    print(f"{name}:")
+    print(f"  - No-change exams opened (FP): {m['fp']} (about {m['fp'] * 6} examiner-hours at 6 hours each)")
+    print(f"  - Changed returns left unopened (FN): {m['fn']} (counted as missed in the yearly report)")
 
-print(f"\n=== DECISION ===")
-print(f"Logistic Regression selected: Saves {int(fp_dt - fp_lr)} false alarms ({int((fp_dt-fp_lr)*6)} examiner-hours)")
-print(f"Cost: {int(fn_lr - fn_dt)} additional missed changes vs Decision Tree")
+lr_m, dt_m = final_metrics['Logistic Regression'], final_metrics['Decision Tree']
+print(f"\nAt the same capacity: no-change exams LR {lr_m['fp']} vs DT {dt_m['fp']}; "
+      f"missed changes LR {lr_m['fn']} vs DT {dt_m['fn']}.")
 
 # COMMAND ----------
 
@@ -433,67 +469,38 @@ chosen_run_id = run_id_lr  # From Section 3
 print(f"Chosen model: {chosen_model}")
 print(f"Run ID: {chosen_run_id}")
 
-# Step 2: Calculate capacity threshold
-n_valid = len(y_valid)
-capacity_pct = 0.04  # 4% per rule 7
-capacity_cutoff_count = int(np.ceil(n_valid * capacity_pct))
-
+# Step 2: Capacity threshold and final flags (computed in the cell above)
 print(f"\n=== THRESHOLD CALCULATION ===")
 print(f"2023 eligible returns: {n_valid}")
 print(f"Capacity: {capacity_pct*100}% = {capacity_cutoff_count} returns")
 
-# Sort by LR confidence score (descending)
-valid_scores_lr = y_valid_pred_proba # Probability of 'change'
-sorted_indices = np.argsort(valid_scores_lr)[::-1]  # Highest scores first
+valid_scores_lr = y_valid_pred_proba  # Probability of 'change'
+capacity_cutoff_score = stats_lr['cutoff_score']
 
-# Get capacity cutoff score
-capacity_cutoff_score = valid_scores_lr[sorted_indices[capacity_cutoff_count - 1]]
-print(f"Capacity cutoff score: {capacity_cutoff_score:.6f}")
-print(f"(Score of the {capacity_cutoff_count}th return)")
+print(f"\n=== CAPACITY CHECK ON 2023 (tie rule: return_id ascending) ===")
+print(pd.DataFrame({'Logistic Regression': stats_lr, 'Decision Tree': stats_dt}).to_string())
 
-# Step 3: Apply threshold and tie-breaking
-# Flags: returns at or above capacity cutoff
-flags_at_capacity = valid_scores_lr >= capacity_cutoff_score
+# Step 3b: Log each candidate's metrics from its FINAL flags (not predict()'s 0.5 threshold),
+# into its own run, then export runs.csv from what the runs recorded.
+# final_metrics comes from the cell above, so the table there and the runs hold the same numbers.
+for name, rid in [('Logistic Regression', run_id_lr), ('Decision Tree', run_id_dt)]:
+    with mlflow.start_run(run_id=rid):
+        mlflow.log_metrics(final_metrics[name])
 
-# Count how many returns share the cutoff score
-n_at_cutoff = np.sum(valid_scores_lr == capacity_cutoff_score)
-n_above_cutoff = np.sum(valid_scores_lr > capacity_cutoff_score)
-n_flagged = n_above_cutoff + n_at_cutoff
+print("\n=== METRICS LOGGED FROM FINAL 2023 FLAGS ===")
+print(pd.DataFrame(final_metrics).to_string())
 
-print(f"\nReturns above capacity cutoff: {n_above_cutoff}")
-print(f"Returns equal to capacity cutoff: {n_at_cutoff}")
-print(f"Total flagged (at capacity): {n_flagged}")
-
-# Tie-breaker: return_id ascending (oldest first)
-# Create dataframe with scores and IDs
-valid_df = pd.DataFrame({
-    'return_id': X_valid.index,  # Assuming X_valid has return_id as index
-    'score': valid_scores_lr,
-    'actual_change': y_valid.values,
-    'flagged': flags_at_capacity
-})
-
-# Apply tie-breaker for returns at cutoff score
-valid_df_sorted = valid_df.sort_values(by=['score', 'return_id'], ascending=[False, True])
-
-# Mark final selection
-valid_df_sorted['selected'] = False
-valid_df_sorted.loc[valid_df_sorted.index[:n_flagged], 'selected'] = True
-
-print(f"\n=== TIE-BREAKING RULE ===")
-print(f"When returns share the score at capacity cutoff:")
-print(f"  Order by return_id ascending (oldest filer ID first)")
-print(f"Result: {n_flagged} returns selected")
+export_candidate_runs(run_id_lr, run_id_dt)
 
 # Step 4: Export holdout_predictions.csv
 # This file must have both candidates' predictions
 # Format: run_id, return_id, change_score, selected, actual_change
 
 holdout_lr = pd.DataFrame({
-    'run_id': chosen_run_id,
+    'run_id': run_id_lr,
     'return_id': X_valid.index,
     'change_score': valid_scores_lr,
-    'selected': valid_df_sorted['selected'].values,
+    'selected': selected_lr,
     'actual_change': (y_valid == 'change').astype(int).values
 })
 
@@ -502,7 +509,7 @@ holdout_dt = pd.DataFrame({
     'run_id': run_id_dt,
     'return_id': X_valid.index,
     'change_score': y_valid_pred_proba_dt,
-    'selected': (y_valid_pred_proba_dt >= np.percentile(y_valid_pred_proba_dt, 96)).astype(int),
+    'selected': selected_dt,
     'actual_change': (y_valid == 'change').astype(int).values
 })
 
@@ -523,7 +530,9 @@ import pandas as pd
 print("=== LOAD 2024 NEW RETURNS ===")
 
 # Load from Databricks table
-df_new = spark.table(NEW_TABLE).toPandas()
+df_new = read_new().toPandas()  # pinned to NEW_VERSION
+df_new = df_new.sort_values('return_id', kind='mergesort').set_index('return_id', drop=False)
+df_new.index.name = None
 print(f"Total new returns: {len(df_new)}")
 print(f"Columns: {list(df_new.columns)}")
 
@@ -538,6 +547,7 @@ feature_cols = X_train.columns.tolist()
 print(f"\nFeatures to use: {feature_cols}")
 
 # Create feature matrix
+df_new = prepare_features(df_new)  # same empty-withholding flag as training
 X_new = df_new[feature_cols].copy()
 
 # Check for NaN again
@@ -545,9 +555,10 @@ print(f"\nNaN count in X_new before cleaning: {X_new.isnull().sum().sum()}")
 
 # Step 3: Handle NaN values
 # IMPORTANT: Use the same strategy as your training data
-# Option A: Drop rows with any NaN
+# No rows are dropped: an empty withholding amount is flagged, so all 500 returns are scored.
+assert X_new.isnull().sum().sum() == 0, "Unexpected empty feature in the 2024 returns"
 n_before = len(X_new)
-X_new_clean = X_new.dropna()
+X_new_clean = X_new
 n_after = len(X_new_clean)
 n_dropped = n_before - n_after
 
@@ -562,7 +573,7 @@ df_new_clean = df_new.loc[valid_indices].copy()
 
 # Step 4: Score with pipeline
 print(f"\n=== SCORING WITH LOGISTIC REGRESSION ===")
-scores_new = pipeline.predict_proba(X_new_clean)[:, 1]  # Probability of 'change'
+scores_new = pipeline.predict_proba(X_new_clean)[:, CHANGE_COL_LR]  # Probability of 'change'
 print(f"Scores range: [{scores_new.min():.6f}, {scores_new.max():.6f}]")
 
 # Step 5: Apply capacity threshold (4% of valid returns)
@@ -575,20 +586,15 @@ print(f"2024 eligible returns: {n_new}")
 print(f"Capacity: {capacity_pct*100}% = {capacity_cutoff_count} returns")
 
 # Sort by score (descending), then by return_id (ascending for tie-breaking)
-new_df = pd.DataFrame({
+selected_new, stats_new = capacity_flags(df_new_clean.index, scores_new, capacity_cutoff_count)
+new_df_sorted = pd.DataFrame({
     'return_id': df_new_clean.index,
-    'score': scores_new
-})
+    'score': scores_new,
+    'selected': selected_new
+}).sort_values(by=['score', 'return_id'], ascending=[False, True], kind='mergesort')
 
-new_df_sorted = new_df.sort_values(by=['score', 'return_id'], ascending=[False, True])
-
-# Get capacity cutoff score
-capacity_cutoff_score = new_df_sorted.iloc[capacity_cutoff_count - 1]['score']
-print(f"Capacity cutoff score: {capacity_cutoff_score:.6f}")
-
-# Mark selections
-new_df_sorted['selected'] = False
-new_df_sorted.loc[new_df_sorted.index[:capacity_cutoff_count], 'selected'] = True
+capacity_cutoff_score = stats_new['cutoff_score']
+print(f"Capacity check on 2024: {stats_new}")
 
 n_selected = new_df_sorted['selected'].sum()
 print(f"\n=== SELECTION ===")
@@ -892,4 +898,43 @@ def pushes(model, X_train: pd.DataFrame, X_return: pd.DataFrame, *, change_label
 
 # COMMAND ----------
 
-# Your work here.
+# Checks for SUBMISSION.md: baseline, capacity table, groups A and B on the 2023 holdout, versions.
+import sys, sklearn, shap, mlflow, numpy
+
+# Baseline: majority class learned on 2020-2022, accuracy measured on the 2023 holdout.
+majority_train = y_train.value_counts().idxmax()
+baseline_acc = (y_valid == majority_train).mean()
+print(f"Baseline: majority class '{majority_train}' learned on 2020-2022 ({len(y_train)} eligible rows); "
+      f"accuracy on 2023 ({len(y_valid)} eligible rows) = {baseline_acc:.4f}")
+
+# Capacity check table, counted from the flags that were exported.
+check = pd.DataFrame([
+    {'candidate': 'Logistic Regression', 'batch': '2023 holdout', **stats_lr},
+    {'candidate': 'Decision Tree', 'batch': '2023 holdout', **stats_dt},
+    {'candidate': 'Logistic Regression (chosen)', 'batch': '2024 new returns', **stats_new},
+])
+assert check.loc[0, 'n_flagged'] == holdout_lr['selected'].sum()
+assert check.loc[1, 'n_flagged'] == holdout_dt['selected'].sum()
+assert check.loc[2, 'n_flagged'] == new_returns_list['selected'].sum()
+print("\n=== CAPACITY CHECK TABLE ===")
+print(check.to_string(index=False))
+check.to_csv(OUTPUTS / 'check_table.csv', index=False)
+
+# Groups A and B: the chosen candidate's final flags on the same eligible 2023 holdout.
+groups_2023 = pd.DataFrame({'synthetic_group': df_valid.loc[X_valid.index, 'synthetic_group'].values,
+                            'selected': selected_lr})
+g = groups_2023.groupby('synthetic_group')['selected'].agg(scored='size', selected='sum')
+g['rate_pct'] = (100 * g['selected'] / g['scored']).round(2)
+print("\n=== GROUPS A AND B, 2023 HOLDOUT, CHOSEN CANDIDATE ===")
+print(g.to_string())
+print(f"Gap (higher rate minus lower): {g['rate_pct'].max() - g['rate_pct'].min():.2f} percentage points")
+
+# Versions
+print("\n=== VERSIONS ===")
+for t, pinned in [(CLOSED_TABLE, CLOSED_VERSION), (NEW_TABLE, NEW_VERSION)]:
+    latest = spark.sql(f"DESCRIBE HISTORY {t} LIMIT 1").first()['version']
+    note = "" if latest == pinned else f" (table is now at v{latest}; this run still read v{pinned})"
+    print(f"{t}: read at Delta version {pinned}{note}")
+print(f"Python {sys.version.split()[0]}, scikit-learn {sklearn.__version__}, shap {shap.__version__}, "
+      f"mlflow {mlflow.__version__}, pandas {pd.__version__}, numpy {numpy.__version__}")
+print(f"Runs: LR {run_id_lr}, DT {run_id_dt}")
